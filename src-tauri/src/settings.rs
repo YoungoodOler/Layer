@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -21,9 +21,7 @@ pub struct Config {
     pub close_delay: u64,
     pub hotkey: String,
     pub autostart: bool,
-    pub order: Vec<String>,
     pub disabled: Vec<String>,
-    pub collapsed: Vec<String>,
     pub interval: u64,
     pub images: bool,
     pub sensitive: bool,
@@ -40,9 +38,7 @@ impl Default for Config {
             close_delay: 450,
             hotkey: "Ctrl+Alt+Space".into(),
             autostart: false,
-            order: ["notes", "clipboard", "system"].map(String::from).to_vec(),
             disabled: vec![],
-            collapsed: vec![],
             interval: 1,
             images: true,
             sensitive: true,
@@ -53,12 +49,7 @@ impl Config {
     pub fn enabled(&self, id: &str) -> bool {
         !self.disabled.iter().any(|x| x == id)
     }
-    pub fn sample(&self) -> bool {
-        self.enabled("system") && !self.collapsed.iter().any(|x| x == "system")
-    }
     fn valid(&self) -> bool {
-        let mut order = self.order.clone();
-        order.sort();
         matches!(self.theme.as_str(), "dark" | "light" | "system")
             && matches!(self.side.as_str(), "left" | "right")
             && (60..=100).contains(&self.opacity)
@@ -66,12 +57,10 @@ impl Config {
             && self.open_delay <= 2000
             && self.close_delay <= 5000
             && (1..=10).contains(&self.interval)
-            && order == ["clipboard", "notes", "system"]
             && self
                 .disabled
                 .iter()
-                .chain(&self.collapsed)
-                .all(|id| order.contains(id))
+                .all(|id| matches!(id.as_str(), "notes" | "clipboard" | "system"))
     }
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -119,7 +108,7 @@ fn autorun(app: &AppHandle, on: bool) -> Result<()> {
     (if on { mgr.enable() } else { mgr.disable() }).map_err(|_| "无法更新开机自启动".into())
 }
 #[tauri::command]
-pub async fn save_config(app: AppHandle, config: Config) -> Result<()> {
+pub async fn save_config(app: AppHandle, config: Config, dock: bool) -> Result<()> {
     if !config.valid() {
         return Err("设置值无效".into());
     }
@@ -137,6 +126,9 @@ pub async fn save_config(app: AppHandle, config: Config) -> Result<()> {
     let result = (|| {
         if old.autostart != config.autostart {
             autorun(&app, config.autostart)?;
+        }
+        if dock {
+            window::geometry::dock(&app)?;
         }
         atomic_write(
             &st.dir.join("config.json"),
@@ -158,7 +150,7 @@ pub async fn save_config(app: AppHandle, config: Config) -> Result<()> {
         }
     }
     *st.config.lock().unwrap() = config.clone();
-    if old.width != config.width || old.side != config.side {
+    if dock || old.width != config.width || old.side != config.side {
         window::reposition(&app);
     }
     if old.images != config.images
@@ -167,32 +159,30 @@ pub async fn save_config(app: AppHandle, config: Config) -> Result<()> {
     {
         crate::clipboard::privacy_changed(&app);
     }
-    if old.sample() != config.sample() || old.interval != config.interval {
+    if old.enabled("system") != config.enabled("system") || old.interval != config.interval {
         s.monitor.wake();
     }
     window::timer(&app);
-    let _ = app.emit("config", config);
     Ok(())
 }
-#[tauri::command]
-pub async fn open_settings(app: AppHandle) -> Result<()> {
-    if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return Ok(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn layout_defaults_and_legacy_settings() {
+        let old: Config = serde_json::from_str(
+            r#"{"order":["system","notes","clipboard"],
+            "width":365,"notesHeight":216,"clipboardHeight":180,
+            "disabled":["clipboard"],"collapsed":["system"]}"#,
+        )
+        .unwrap();
+        assert!(old.valid());
+        assert_eq!(old.width, 365);
+        assert!(old.enabled("system") && !old.enabled("clipboard"));
+        let json = serde_json::to_value(old).unwrap();
+        for key in ["order", "collapsed", "notesHeight", "clipboardHeight"] {
+            assert!(json.get(key).is_none());
+        }
     }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        "settings",
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .title("Layer 设置")
-    .decorations(false)
-    .inner_size(440., 660.)
-    .min_inner_size(360., 420.)
-    .center()
-    .build()
-    .map_err(|_| "设置窗口打开失败")?;
-    Ok(())
 }

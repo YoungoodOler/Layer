@@ -173,7 +173,7 @@ pub fn start(app: AppHandle, rx: Receiver<()>) {
         let s = app.state::<Shared>();
         while rx.recv().is_ok() {
             let c = s.config();
-            if !s.panel.shown() || s.panel.suspended.load(Relaxed) || !c.sample() {
+            if !s.panel.shown() || s.panel.suspended.load(Relaxed) || !c.enabled("system") {
                 continue;
             }
             let emit = |cpu: Option<u32>, gpu: Option<u32>| {

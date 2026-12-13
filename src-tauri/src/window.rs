@@ -1,5 +1,6 @@
 //! Native events run on the window thread. No invisible input window or global mouse hook.
-pub mod height;
+pub mod geometry;
+pub mod preview;
 use crate::{settings::Config, Result, Shared};
 use std::{
     mem::size_of,
@@ -23,7 +24,7 @@ const CLOSE: usize = 0x4152;
 const REFRESH: usize = 0x4153;
 #[derive(Default)]
 struct Hover {
-    drag: Option<height::Drag>,
+    drag: Option<geometry::Drag>,
     edge: Option<(isize, Instant)>,
     outside: Option<Instant>,
     blocked: bool,
@@ -37,8 +38,10 @@ pub struct Panel {
     pub ready: AtomicBool,
     pub suspended: AtomicBool,
     busy: AtomicBool,
+    pending_settings: AtomicBool,
+    preview: OnceLock<isize>,
     transition: AtomicU32,
-    placement: Mutex<Option<height::Placement>>,
+    placement: Mutex<Option<geometry::Placement>>,
     hover: Mutex<Hover>,
 }
 impl Panel {
@@ -54,7 +57,7 @@ impl Panel {
 }
 pub fn install(a: &AppHandle) -> Result<()> {
     let s = a.state::<Shared>();
-    *s.panel.placement.lock().unwrap() = height::Placement::load(&s.settings.dir);
+    *s.panel.placement.lock().unwrap() = geometry::Placement::load(&s.settings.dir);
     let h = s.panel.handle();
     APP.set(a.clone()).map_err(|_| "窗口重复初始化")?;
     unsafe {
@@ -123,6 +126,7 @@ unsafe extern "system" fn messages(
             }
             WM_TIMER if w == REFRESH => {
                 KillTimer(h, REFRESH);
+                crate::refresh_tray(a);
                 reposition(a);
                 return 0;
             }
@@ -131,7 +135,7 @@ unsafe extern "system" fn messages(
                     s.clips.notify(GetClipboardSequenceNumber());
                 }
             }
-            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 SetTimer(h, REFRESH, 120, None);
             }
             WM_POWERBROADCAST => {
@@ -168,16 +172,21 @@ fn info(m: HMONITOR) -> Option<MONITORINFO> {
     };
     (unsafe { GetMonitorInfoW(m, &mut value) } != 0).then_some(value)
 }
-fn place(p: &Panel, m: HMONITOR, c: &Config) {
-    let Some(i) = info(m) else { return };
+fn monitor_dpi(m: HMONITOR) -> u32 {
     let (mut x, mut y) = (96, 96);
+    if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) } < 0 || x == 0 {
+        96
+    } else {
+        x
+    }
+}
+fn place(p: &Panel, m: HMONITOR, c: &Config) {
+    preview::hide(p);
+    let Some(i) = info(m) else { return };
     unsafe {
-        if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) < 0 {
-            x = 96
-        }
-        let r = height::geometry(
+        let r = geometry::geometry(
             i.rcWork,
-            x,
+            monitor_dpi(m),
             c.width,
             c.side == "left",
             *p.placement.lock().unwrap(),
@@ -211,15 +220,16 @@ fn adjust(a: &AppHandle) {
     };
     place(p, m, &s.config())
 }
-fn at_edge(pt: POINT, left: bool) -> Option<HMONITOR> {
+fn at_edge(p: &Panel, pt: POINT, left: bool) -> Option<HMONITOR> {
     let m = monitor(pt);
     let i = info(m)?;
     let r = i.rcMonitor;
-    if pt.y < i.rcWork.top || pt.y >= i.rcWork.bottom {
-        return None;
-    }
     let x = if left { r.left } else { r.right - 1 };
     if (pt.x - x).abs() > 1 {
+        return None;
+    }
+    let span = geometry::vertical_span(i.rcWork, monitor_dpi(m), *p.placement.lock().unwrap());
+    if !span.contains(&pt.y) {
         return None;
     }
     // Ignore shared seams without excluding exposed portions of a staggered monitor.
@@ -250,7 +260,7 @@ fn tick(a: &AppHandle) {
         if !edge {
             return;
         }
-        if let Some(m) = at_edge(pt, left) {
+        if let Some(m) = at_edge(p, pt, left) {
             if hover.blocked {
                 return;
             }
@@ -274,7 +284,7 @@ fn tick(a: &AppHandle) {
         if p.fixed()
             || p.busy.load(Relaxed)
             || hover.drag.is_some()
-            || at_edge(pt, left) == Some(hover.monitor as HMONITOR)
+            || at_edge(p, pt, left) == Some(hover.monitor as HMONITOR)
             || (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
         {
             hover.outside = None;
@@ -286,6 +296,15 @@ fn tick(a: &AppHandle) {
 }
 pub fn show(a: &AppHandle, focus: bool) {
     on_ui(a, move |app| reveal(app, focus));
+}
+pub fn show_settings(a: &AppHandle) {
+    on_ui(a, |app| {
+        app.state::<Shared>()
+            .panel
+            .pending_settings
+            .store(true, Relaxed);
+        reveal(app, true);
+    })
 }
 fn reveal(a: &AppHandle, focus: bool) {
     let s = a.state::<Shared>();
@@ -306,10 +325,14 @@ fn reveal(a: &AppHandle, focus: bool) {
             let _ = w.set_focus();
         }
     }
+    let settings = p.ready.load(Relaxed) && p.pending_settings.swap(false, Relaxed);
+    if settings {
+        p.busy.store(true, Relaxed);
+    }
     let _ = a.emit_to(
         "main",
         "visibility",
-        serde_json::json!({"visible":true,"focus":focus}),
+        serde_json::json!({"visible":true,"focus":focus && !settings,"settings":settings}),
     );
     s.monitor.wake();
     timer(a)
@@ -324,9 +347,11 @@ fn conceal(a: &AppHandle) {
         return;
     }
     p.busy.store(false, Relaxed);
+    preview::hide(p);
+    p.pending_settings.store(false, Relaxed);
     *p.hover.lock().unwrap() = Hover {
         blocked: cursor()
-            .and_then(|pt| at_edge(pt, s.config().side == "left"))
+            .and_then(|pt| at_edge(p, pt, s.config().side == "left"))
             .is_some(),
         ..Default::default()
     };
@@ -383,5 +408,53 @@ pub fn ready(app: AppHandle) {
     timer(&app);
     if s.panel.shown() {
         show(&app, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exposed_edge_only_triggers_between_panel_top_and_bottom() {
+        let m = monitor(POINT::default());
+        let display = info(m).unwrap();
+        let dpi = monitor_dpi(m);
+        let panel = Panel::default();
+        for left in [true, false] {
+            let x = if left {
+                display.rcMonitor.left
+            } else {
+                display.rcMonitor.right - 1
+            };
+            for saved in [
+                None,
+                serde_json::from_str(r#"{"height":240,"position":0.75,"inset":30}"#).unwrap(),
+            ] {
+                *panel.placement.lock().unwrap() = saved;
+                let r = geometry::geometry(display.rcWork, dpi, 354, left, saved);
+                for y in [
+                    r.top - 1,
+                    r.top,
+                    (r.top + r.bottom) / 2,
+                    r.bottom - 1,
+                    r.bottom,
+                ] {
+                    if !(display.rcMonitor.top..display.rcMonitor.bottom).contains(&y) {
+                        continue;
+                    }
+                    let adjacent = POINT {
+                        x: if left { x - 1 } else { x + 1 },
+                        y,
+                    };
+                    let exposed =
+                        unsafe { MonitorFromPoint(adjacent, MONITOR_DEFAULTTONULL) }.is_null();
+                    assert_eq!(
+                        at_edge(&panel, POINT { x, y }, left).is_some(),
+                        exposed && (r.top..r.bottom).contains(&y)
+                    );
+                }
+            }
+        }
     }
 }

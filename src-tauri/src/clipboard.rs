@@ -3,7 +3,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{DynamicImage, ImageFormat, ImageReader};
 use std::{
     collections::VecDeque,
-    io::Cursor,
+    io::{Cursor, Read},
+    os::windows::{ffi::OsStringExt, fs::MetadataExt},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, Ordering::SeqCst},
         mpsc::{sync_channel, Receiver, SyncSender},
@@ -14,11 +16,14 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use windows_sys::Win32::{
     Foundation::*,
+    Storage::FileSystem::*,
     System::{DataExchange::*, Memory::*},
+    UI::Shell::DragQueryFileW,
 };
 const TEXT: u32 = 13;
 const DIB: u32 = 8;
 const DIB_V5: u32 = 17;
+const HDROP: u32 = 15;
 const MAX_IMAGE: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, serde::Serialize)]
@@ -26,6 +31,10 @@ pub struct Clip {
     id: u64,
     kind: &'static str,
     preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<(u32, u32)>,
+    #[serde(skip)]
+    thumbnail: Option<Arc<image::RgbaImage>>,
     #[serde(skip)]
     body: Arc<Body>,
 }
@@ -41,6 +50,13 @@ pub struct History {
     next: u64,
 }
 impl History {
+    pub fn thumbnail(&self, id: u64) -> Option<Arc<image::RgbaImage>> {
+        self.clips
+            .iter()
+            .find(|clip| clip.id == id)?
+            .thumbnail
+            .clone()
+    }
     fn insert(&mut self, mut item: Clip) {
         self.clips.retain(|v| v.body != item.body);
         if item.id == 0 {
@@ -136,7 +152,7 @@ impl Drop for Open {
     }
 }
 fn open(h: HWND) -> Option<Open> {
-    for ms in [0, 5, 12, 25, 45] {
+    for ms in [0, 5, 12, 25, 45, 80, 120] {
         std::thread::sleep(Duration::from_millis(ms));
         if unsafe { OpenClipboard(h) } != 0 {
             return Some(Open);
@@ -213,6 +229,8 @@ fn text_clip(t: String) -> Clip {
         id: 0,
         kind: "text",
         preview: t.chars().take(240).collect(),
+        dimensions: None,
+        thumbnail: None,
         body: Arc::new(Body::Text(t)),
     }
 }
@@ -253,7 +271,108 @@ fn bitmap(dib: &[u8]) -> Option<Vec<u8>> {
     file.extend(dib);
     Some(file)
 }
-fn capture(h: HWND, n: u32, images: bool, filter: bool) -> Option<Clip> {
+// Explorer copies a file list instead of raw pixels. Only consider one local image.
+fn dropped_image(drop: HGLOBAL) -> Option<PathBuf> {
+    let path = unsafe {
+        if drop.is_null() || DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0) != 1 {
+            return None;
+        }
+        let n = DragQueryFileW(drop, 0, std::ptr::null_mut(), 0);
+        if !(4..32768).contains(&n) {
+            return None;
+        }
+        let mut buf = vec![0; n as usize + 1];
+        if DragQueryFileW(drop, 0, buf.as_mut_ptr(), n + 1) != n {
+            return None;
+        }
+        PathBuf::from(std::ffi::OsString::from_wide(&buf[..n as usize]))
+    };
+    match ImageFormat::from_path(&path).ok()? {
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::WebP
+        | ImageFormat::Bmp
+        | ImageFormat::Gif => Some(path),
+        _ => None,
+    }
+}
+fn file_image(path: &Path) -> Option<DynamicImage> {
+    let name = path.to_str()?;
+    let root = name.get(..3)?;
+    if !root.as_bytes()[0].is_ascii_alphabetic()
+        || !root.ends_with(":\\")
+        || name[3..].contains(':')
+        || unsafe { GetDriveTypeW(wide(root).as_ptr()) } != 3
+    {
+        return None;
+    }
+    // Skip links, remote mounts and cloud placeholders rather than downloading them.
+    for part in path.ancestors() {
+        let meta = std::fs::symlink_metadata(part).ok()?;
+        if meta.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
+        {
+            return None;
+        }
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_IMAGE {
+        return None;
+    }
+    decode(&bytes, ImageFormat::from_path(path).ok()?)
+}
+fn decode_pixels(bytes: &[u8], fmt: ImageFormat) -> Option<DynamicImage> {
+    if fmt != ImageFormat::Bmp {
+        return decode(bytes, fmt);
+    }
+    let mut img = decode(&bitmap(bytes)?, fmt)?;
+    // Some screenshot tools declare an alpha mask but zero the unused byte
+    // of every BGRX pixel. This convention only applies to Windows bitmaps.
+    if let Some(rgba) = img.as_mut_rgba8() {
+        if rgba.pixels().all(|p| p[3] == 0) {
+            for p in rgba.pixels_mut() {
+                p[3] = 255;
+            }
+        }
+    }
+    Some(img)
+}
+fn image_clip(img: DynamicImage) -> Result<Clip> {
+    // Windows BMP output needs 8-bit channels, including for 16-bit PNG input.
+    let img = if img.color().has_alpha() {
+        DynamicImage::ImageRgba8(img.into_rgba8())
+    } else {
+        DynamicImage::ImageRgb8(img.into_rgb8())
+    };
+    let dimensions = (img.width(), img.height());
+    let thumbnail = img.thumbnail(480, 320);
+    let thumb = png(&thumbnail).ok_or("无法生成缩略图")?;
+    let data = png(&img).ok_or("图片转换失败")?;
+    if data.len() > 32 * 1024 * 1024 {
+        return Err("图片超过 32 MiB，未加入剪贴板历史".into());
+    }
+    Ok(Clip {
+        id: 0,
+        kind: "image",
+        dimensions: Some(dimensions),
+        thumbnail: Some(Arc::new(thumbnail.into_rgba8())),
+        preview: format!("data:image/png;base64,{}", STANDARD.encode(thumb)),
+        body: Arc::new(Body::Image(data)),
+    })
+}
+fn open_current(h: HWND, n: u32) -> Option<Open> {
     let guard = open(h)?;
     if n == 0 || unsafe { GetClipboardSequenceNumber() } != n || unsafe { GetClipboardOwner() } == h
     {
@@ -271,38 +390,57 @@ fn capture(h: HWND, n: u32, images: bool, filter: bool) -> Option<Clip> {
     if available(history) && read(history, 64)?.get(..4)? == [0, 0, 0, 0] {
         return None;
     }
-    let png_id = format("PNG");
-    if available(png_id) || available(DIB) || available(DIB_V5) {
+    Some(guard)
+}
+fn capture(h: HWND, n: u32, images: bool, filter: bool) -> Result<Option<Clip>> {
+    let Some(mut guard) = open_current(h, n) else {
+        return Ok(None);
+    };
+    let formats = [
+        (format("PNG"), ImageFormat::Png),
+        (format("image/png"), ImageFormat::Png),
+        (DIB_V5, ImageFormat::Bmp),
+        (DIB, ImageFormat::Bmp),
+        (format("JFIF"), ImageFormat::Jpeg),
+        (format("image/jpeg"), ImageFormat::Jpeg),
+        (format("image/webp"), ImageFormat::WebP),
+        (format("image/gif"), ImageFormat::Gif),
+    ];
+    let mut found_image = false;
+    for (id, fmt) in formats {
+        if !available(id) {
+            continue;
+        }
         if !images {
-            return None;
+            return Ok(None);
         }
-        let (bytes, fmt) = if let Some(bytes) = read(png_id, MAX_IMAGE) {
-            (bytes, ImageFormat::Png)
-        } else {
-            let bytes = read(DIB_V5, MAX_IMAGE).or_else(|| read(DIB, MAX_IMAGE))?;
-            (bytes, ImageFormat::Bmp)
+        found_image = true;
+        let Some(bytes) = read(id, MAX_IMAGE) else {
+            continue;
         };
+        // Decode outside the clipboard lock. A malformed advertised PNG must
+        // not mask a valid DIB, nor may we mix different copy operations.
         drop(guard);
-        let img = if fmt == ImageFormat::Bmp {
-            decode(&bitmap(&bytes)?, fmt)?
-        } else {
-            decode(&bytes, fmt)?
-        };
-        let thumb = png(&img.thumbnail(160, 80))?;
-        let data = png(&img)?;
-        if data.len() > 16 * 1024 * 1024 {
-            return None;
+        if let Some(img) = decode_pixels(&bytes, fmt) {
+            return image_clip(img).map(Some);
         }
-        return Some(Clip {
-            id: 0,
-            kind: "image",
-            preview: format!("data:image/png;base64,{}", STANDARD.encode(thumb)),
-            body: Arc::new(Body::Image(data)),
-        });
+        let Some(current) = open_current(h, n) else {
+            return Ok(None);
+        };
+        guard = current;
     }
-    let raw = read(TEXT, 2 * 1024 * 1024)?;
+    if images && available(HDROP) {
+        if let Some(path) = dropped_image(unsafe { GetClipboardData(HDROP) }) {
+            drop(guard);
+            return file_image(&path).map(image_clip).transpose();
+        }
+    }
+    if found_image {
+        return Err("图片过大或格式无法读取，未加入剪贴板历史".into());
+    }
+    let raw = read(TEXT, 2 * 1024 * 1024);
     drop(guard);
-    decode_text(&raw, filter)
+    Ok(raw.and_then(|bytes| decode_text(&bytes, filter)))
 }
 fn decode_text(raw: &[u8], filter: bool) -> Option<Clip> {
     let utf: Vec<_> = raw
@@ -327,12 +465,20 @@ pub fn start(a: AppHandle, rx: Receiver<()>) {
             if n == 0 || !c.enabled("clipboard") || clips.history.lock().unwrap().paused {
                 continue;
             }
-            if let Some(item) = capture(s.panel.handle(), n, c.images, c.sensitive) {
-                let mut hist = clips.history.lock().unwrap();
-                if epoch == clips.epoch.load(SeqCst) && !hist.paused {
+            let result = capture(s.panel.handle(), n, c.images, c.sensitive);
+            let mut hist = clips.history.lock().unwrap();
+            if epoch != clips.epoch.load(SeqCst) || hist.paused {
+                continue;
+            }
+            match result {
+                Ok(Some(item)) => {
                     hist.insert(item);
                     hist.emit(&a);
                 }
+                Err(message) => {
+                    let _ = a.emit_to("main", "clipboard-error", message);
+                }
+                Ok(None) => {}
             }
         }
     });
@@ -471,6 +617,68 @@ mod tests {
             decode(&bmp, ImageFormat::Bmp).unwrap().to_rgb8(),
             img.to_rgb8()
         );
+    }
+    #[test]
+    fn windows_file_drop_and_recopy() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("icons")
+            .join("icon.png");
+        let mut list = vec![0u8; 20];
+        list[0] = 20;
+        list[16] = 1;
+        list.extend(
+            wide(path.to_str().unwrap())
+                .into_iter()
+                .chain([0])
+                .flat_map(u16::to_le_bytes),
+        );
+        let drop = Block::alloc(&list).unwrap();
+        let selected = dropped_image(drop.0).unwrap();
+        assert_eq!(selected, path);
+        assert!(file_image(Path::new(r"\\server\image.png")).is_none());
+        let original = file_image(&selected).unwrap();
+        let clip = image_clip(original.clone()).unwrap();
+        let encoded = clip.preview.strip_prefix("data:image/png;base64,").unwrap();
+        let thumb = decode(&STANDARD.decode(encoded).unwrap(), ImageFormat::Png).unwrap();
+        assert!(thumb.width() <= 480 && thumb.height() <= 320);
+        let (_, dib, png) = prepare(&clip.body).unwrap();
+        assert_eq!(
+            decode_pixels(&bytes(&dib), ImageFormat::Bmp)
+                .unwrap()
+                .to_rgb8(),
+            original.to_rgb8()
+        );
+        assert_eq!(
+            decode_pixels(&bytes(&png.unwrap()), ImageFormat::Png)
+                .unwrap()
+                .to_rgba8(),
+            original.to_rgba8()
+        );
+    }
+    #[test]
+    fn screenshot_with_unused_alpha() {
+        let mut dib = vec![0u8; 124];
+        for (offset, value) in [
+            (0, 124u32),
+            (4, 1),
+            (8, 1),
+            (12, 0x200001),
+            (16, 3),
+            (20, 4),
+            (40, 0xff0000),
+            (44, 0xff00),
+            (48, 0xff),
+            (52, 0xff000000),
+        ] {
+            dib[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        dib.extend([11, 21, 97, 0]);
+        let img = decode_pixels(&dib, ImageFormat::Bmp).unwrap();
+        assert_eq!(img.to_rgba8().as_raw(), &[97, 21, 11, 255]);
+        dib[127] = 130;
+        let img = decode_pixels(&dib, ImageFormat::Bmp).unwrap();
+        assert_eq!(img.to_rgba8().as_raw(), &[97, 21, 11, 130]);
+        assert!(decode_pixels(b"invalid", ImageFormat::Png).is_none());
     }
     #[test]
     fn history() {

@@ -1,23 +1,32 @@
-<p align="center"><img src="src-tauri/icons/icon.png" width="76" alt="Layer 图标"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/mark-light.png">
+    <source media="(prefers-color-scheme: light)" srcset="src-tauri/icons/mark-dark.png">
+    <img src="src-tauri/icons/icon.png" width="76" height="76" alt="Layer 图标">
+  </picture>
+</p>
 <h1 align="center">Layer</h1>
 <p align="center">贴在 Windows 桌面边缘的便签、剪贴板、资源监控和指令框。</p>
 <p align="center">
   <a href="https://github.com/YoungoodOler/Layer/releases/latest/download/Layer.exe"><strong>下载 Layer.exe · Windows x64</strong></a>
-  · <a href="https://github.com/YoungoodOler/Layer/releases">版本记录</a>
+  · <a href="CHANGELOG.md">更新日志</a>
   · <a href="#自定义指令">指令速查</a>
   · <a href="#新增自定义指令">扩展指令</a>
 </p>
 
 ## 快速上手
 
-下载后直接运行 `Layer.exe`。Layer 默认隐藏在系统托盘中。把鼠标移到屏幕右边缘即可展开，也可以按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> 直接开始输入指令。
+下载后直接运行 `Layer.exe`。Layer 默认隐藏在系统托盘中。把鼠标移到屏幕右边缘与侧栏高度对应的那一段即可展开。触发范围随侧栏的位置和高度调整，左侧同理。也可以按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> 直接开始输入指令。
 
 试试输入 `note 明天复习高数`，按 <kbd>Enter</kbd>，便签里就会多出一行。再输入 `lg P1032`，默认浏览器会打开对应的洛谷题目。
 
 - **鼠标呼出**不会抢走当前窗口的输入焦点。离开侧栏后会延迟收起，编辑便签、输入指令或固定侧栏时保持展开。
-- **调整布局**时，拖动上沿或下沿可分别改变两端的位置。松手后记住高度和位置。点击模块名可折叠，拖动右侧手柄可排序。
-- **底栏**始终可用。图钉切换固定状态，齿轮打开设置，可调整主题、透明度、宽度、左右位置、触发延迟和快捷键等。
+- **移动侧栏**时，拖动顶部短横条或模块标题。靠近屏幕左右边缘时自动吸附，跨过屏幕中线后切换唤出侧。也可以在设置中选择左侧或右侧重新贴边。
+- **调整大小**时，拖动上沿或下沿改变高度。右侧栏拖左边界调宽，左侧栏拖右边界调宽，松手后同步到设置。位置和大小会自动保存。
+- **布局**从上到下依次为便签、剪贴板和系统监控。改变高度时只有便签伸缩，达到最小高度后模块区可以滚动。主内容区、便签、剪贴板和设置页的底部渐隐表示下方还有内容，滚到底后渐隐消失。
+- **侧栏设置**从底栏齿轮或托盘菜单进入，按 Esc 或点左上角箭头返回。不透明度、宽度、展开和收起延迟、采样间隔都能拖动滑条或直接输入，按回车或移开焦点保存。
 - **托盘**图标支持单击切换显示。右键菜单可打开设置或完全退出。开机自启动默认关闭。
+- **图标**使用透明背景。指令栏和设置页的图标跟随侧栏主题，托盘图标跟随 Windows 任务栏的明暗模式。
 
 运行环境为 Windows 11 x64 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。直接使用发布版不需要安装 Node.js 或 Rust。
 
@@ -106,9 +115,10 @@
 
 - **便签**是单个纯文本区，编辑后自动保存。`%LOCALAPPDATA%\cn.youngkx.layer\` 下的 `note.txt`、`config.json`、`window.json` 分别保存便签、设置和窗口位置，均为本地明文。
 - **剪贴板**最多保留最近 5 条去重记录。文本、链接、代码或图片均可点击重新复制。剪贴板历史和指令历史只保存在内存中，退出后清空。
+- **图片**在列表里直接显示缩略图和尺寸，悬停时会在侧栏外、靠屏幕中心的一侧显示放大预览。开启「记录图片」后，复制单张本地 PNG、JPEG、BMP、WebP 或 GIF 文件也会记录图片内容。点击时复制静态图像，动图取首帧。
 - **敏感内容**默认依据剪贴板标记和文本特征过滤。过滤可能遗漏密码，也无法识别图片中的文字。处理私密信息前建议执行 `clip pause`。
-- **大内容限制**包括 2 MiB 的 UTF-16 文本、64 MiB 的图像输入或解码分配，以及 16 MiB 的重新编码 PNG。超限内容会跳过。
-- **系统监控**默认每秒刷新一次。CPU 取系统时间差，GPU 汇总同一引擎的进程占用后取最忙的硬件引擎，RAM 取物理内存使用率。采样不足时显示 `N/A`。隐藏窗口或折叠监控模块时暂停采样，不保存历史。
+- **大内容限制**包括 2 MiB 的 UTF-16 文本、64 MiB 的图像输入或解码分配，以及 32 MiB 的重新编码 PNG。超限内容会跳过。
+- **系统监控**默认每秒刷新一次。CPU 取系统时间差，GPU 汇总同一引擎的进程占用后取最忙的硬件引擎，RAM 取物理内存使用率。采样不足时显示 `N/A`。隐藏窗口或在设置里关闭监控模块时暂停采样，不保存历史。
 - Layer 不上传便签和剪贴板。主动执行网页搜索时，查询内容会通过默认浏览器发送给相应的网站。
 
 ## 从源码构建
@@ -125,6 +135,8 @@ npm.cmd ci
 ```
 
 构建完成后运行 `out\Layer.exe`。使用 `.\scripts\layer.ps1 dev` 启动开发模式。调试前先退出正在运行的发布版，避免触发单实例限制。
+
+构建后可用 `cargo clean --manifest-path src-tauri/Cargo.toml` 清除 Rust 编译产物，保留 `out\Layer.exe`。使用独立的便携工具链时，可在本机的 `.tools\toolchain.txt` 中写入工具根目录的绝对路径，目录结构见 [env.ps1](scripts/env.ps1)。
 
 ## 新增自定义指令
 

@@ -1,7 +1,8 @@
-import { useState, type KeyboardEvent } from "react"
-import { getCurrentWindow } from "@tauri-apps/api/window"
-import { X } from "lucide-react"
-import { configure, error, labels, toggle, useLayer, type Config } from "./layer"
+import { useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { ArrowLeft } from "lucide-react"
+import { useIsPresent } from "framer-motion"
+import { useScrollFade } from "./useScrollFade"
+import { closeSettings, configure, error, labels, modules, toggle, useLayer, type Config } from "./layer"
 
 interface SwitchProps {
   title: string
@@ -21,27 +22,37 @@ interface SliderProps {
   unit: string
   min: number
   max: number
-  step?: number
 }
-function Slider({ title, field, unit, min, max, step = 1 }: SliderProps) {
+function Slider({ title, field, unit, min, max }: SliderProps) {
   const config = useLayer("config")
-  const [draft, setDraft] = useState<number>()
-  const value = draft ?? config[field]
+  const resizingWidth = useLayer("resizingWidth")
+  const [draft, setDraft] = useState<string>()
+  const value = draft ?? String(field === "width" ? resizingWidth ?? config.width : config[field])
+  const bounded = Math.max(min, Math.min(max, Math.round(Number(value))))
   function commit() {
-    if (draft != null && draft !== config[field]) {
-      void configure({ [field]: draft })
-    }
+    if (draft && bounded !== config[field]) void configure({ [field]: bounded })
     setDraft(undefined)
   }
-  return <label className="row">
-    {title}
+  return <div className="row slider-row">
+    <label htmlFor={field}>{title}</label>
     <div className="slider flex items-center">
-      <input type="range" min={min} max={max} step={step} value={value}
-        onChange={event => setDraft(event.target.valueAsNumber)}
-        onPointerUp={commit} onPointerCancel={commit} onBlur={commit} onKeyUp={commit} />
-      <span className="muted tabular-nums">{value} {unit}</span>
+      <input type="range" aria-label={title} min={min} max={max} value={value ? bounded : config[field]}
+        onChange={event => setDraft(event.target.value)}
+        onPointerUp={commit} onLostPointerCapture={commit} onPointerCancel={commit}
+        onBlur={commit} onKeyUp={commit} />
+      <input id={field} type="number" inputMode="numeric" min={min} max={max} value={value}
+        title={`${min} – ${max} ${unit}`}
+        onFocus={e => e.target.select()} onChange={e => setDraft(e.target.value)}
+        onBlur={commit} onKeyDown={e => {
+          if (e.key === "Enter") e.currentTarget.blur()
+          if (e.key === "Escape" && draft != null) {
+            e.stopPropagation()
+            setDraft(undefined)
+          }
+        }} />
+      <span className="muted">{unit}</span>
     </div>
-  </label>
+  </div>
 }
 
 function Choices<T extends string>({ choices, selected, choose }: {
@@ -61,6 +72,7 @@ function Shortcut({ hotkey }: { hotkey: string }) {
     if (!record || event.key === "Tab") return
     event.preventDefault()
     if (event.repeat || ["Alt", "Shift", "Control", "Meta"].includes(event.key)) return
+    event.stopPropagation()
     if (event.key !== "Escape") {
       const modifiers = [event.ctrlKey && "Ctrl", event.altKey && "Alt",
         event.shiftKey && "Shift", event.metaKey && "Super"].filter(Boolean)
@@ -84,20 +96,31 @@ function Shortcut({ hotkey }: { hotkey: string }) {
 }
 
 export function Settings() {
+  const present = useIsPresent()
   const config = useLayer("config")
   const message = useLayer("error")
+  const back = useRef<HTMLButtonElement>(null)
+  const scrollArea = useScrollFade<HTMLDivElement>()
+  useEffect(() => {
+    if (!present) return
+    back.current?.focus({ preventScroll: true })
+    const escape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) closeSettings()
+    }
+    window.addEventListener("keydown", escape)
+    return () => window.removeEventListener("keydown", escape)
+  }, [present])
   const choose = <K extends keyof Config>(field: K) =>
     (value: Config[K]) => void configure({ [field]: value })
-  return <main className="settings flex h-full flex-col">
-    <div className="settings-head flex shrink-0 items-center">
-      <div className="grow" onMouseDown={e => {
-        if (e.button === 0) void getCurrentWindow().startDragging().catch(error)
-      }}>设置</div>
-      <button className="icon" title="关闭" onClick={() => void getCurrentWindow().close().catch(error)}>
-        <X size={16} />
+  return <div className="settings flex min-h-0 flex-1 flex-col" inert={!present}>
+    <div className="settings-head flex shrink-0 items-center" data-drag="move">
+      <button ref={back} className="icon" title="返回侧边栏 (Esc)" onClick={closeSettings}>
+        <ArrowLeft size={17} />
       </button>
+      设置
+      <span className="layer-mark ml-auto mr-1.5" aria-hidden="true" />
     </div>
-    <div className="settings-body min-h-0 flex-1 overflow-y-auto">
+    <div ref={scrollArea} className="settings-body min-h-0 flex-1 overflow-y-auto">
     <section>
       <h2>外观</h2>
       <div className="row">主题
@@ -107,20 +130,21 @@ export function Settings() {
       <Slider title="不透明度" field="opacity" min={60} max={100} unit="%" />
       <Slider title="侧边栏宽度" field="width" min={280} max={600} unit="px" />
       <div className="row">位置
-        <Choices choices={{ left: "左侧", right: "右侧" }} selected={config.side} choose={choose("side")} />
+        <Choices choices={{ left: "左侧", right: "右侧" }} selected={config.side}
+          choose={side => void configure({ side }, true)} />
       </div>
     </section>
     <section>
       <h2>交互与启动</h2>
       <Switch title="屏幕边缘触发" checked={config.edge} onChange={() => choose("edge")(!config.edge)} />
-      {config.edge && <Slider title="展开延迟" field="openDelay" min={0} max={2000} step={10} unit="ms" />}
-      <Slider title="收起延迟" field="closeDelay" min={0} max={5000} step={10} unit="ms" />
+      {config.edge && <Slider title="展开延迟" field="openDelay" min={0} max={2000} unit="ms" />}
+      <Slider title="收起延迟" field="closeDelay" min={0} max={5000} unit="ms" />
       <Shortcut hotkey={config.hotkey} />
       <Switch title="开机自启动" checked={config.autostart} onChange={() => choose("autostart")(!config.autostart)} />
     </section>
     <section>
       <h2>功能模块</h2>
-      {config.order.map(id =>
+      {modules.map(id =>
         <Switch key={id} title={labels[id]} checked={!config.disabled.includes(id)}
           onChange={() => choose("disabled")(toggle(config.disabled, id))} />)}
       <Slider title="资源采样间隔" field="interval" min={1} max={10} unit="秒" />
@@ -134,5 +158,5 @@ export function Settings() {
     </section>
     </div>
     {message && <div role="alert" className="alert">{message}</div>}
-  </main>
+  </div>
 }

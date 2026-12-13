@@ -76,21 +76,94 @@ fn isolated_clipboard() {
                 ),
                 0
             );
-            let item =
-                capture(listener, GetClipboardSequenceNumber(), true, true).expect("capture");
+            let item = capture(listener, GetClipboardSequenceNumber(), true, true)
+                .unwrap()
+                .expect("capture");
             assert!(item.body.as_ref() == &value);
             publish(listener, &item.body).unwrap();
-            assert!(capture(listener, GetClipboardSequenceNumber(), true, true).is_none());
+            assert!(capture(listener, GetClipboardSequenceNumber(), true, true)
+                .unwrap()
+                .is_none());
         }
+        let put = |data: &[(u32, &[u8])]| {
+            let _guard = open(sender).unwrap();
+            assert_ne!(EmptyClipboard(), 0);
+            for (id, bytes) in data {
+                Block::alloc(bytes).unwrap().set(*id).unwrap();
+            }
+        };
+        let image = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            52,
+            24,
+            image::Rgb([91, 51, 218]),
+        ));
+        let encoded = png(&image).unwrap();
+        let mut bmp = Cursor::new(Vec::new());
+        image.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
+        let dib = &bmp.get_ref()[14..];
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("icons")
+            .join("icon.png");
+        let mut drop_files = vec![0u8; 20];
+        drop_files[0] = 20;
+        drop_files[16] = 1;
+        drop_files.extend(
+            wide(path.to_str().unwrap())
+                .into_iter()
+                .chain([0])
+                .flat_map(u16::to_le_bytes),
+        );
+        for formats in [
+            vec![(format("image/png"), encoded.as_slice())],
+            vec![(DIB, dib)],
+            vec![(format("PNG"), b"invalid".as_slice()), (DIB, dib)],
+            vec![(HDROP, drop_files.as_slice())],
+        ] {
+            put(&formats);
+            let seq = GetClipboardSequenceNumber();
+            assert!(capture(listener, seq, false, true).unwrap().is_none());
+            let item = capture(listener, seq, true, true).unwrap().unwrap();
+            assert_eq!(item.kind, "image");
+            assert!(item.preview.starts_with("data:image/png;base64,"));
+            if formats[0].0 != HDROP {
+                assert_eq!(item.dimensions, Some((52, 24)));
+                let Body::Image(data) = item.body.as_ref() else {
+                    panic!()
+                };
+                assert_eq!(
+                    decode(data, ImageFormat::Png).unwrap().to_rgb8(),
+                    image.to_rgb8()
+                );
+            }
+            publish(listener, &item.body).unwrap();
+            assert_eq!(
+                capture(sender, GetClipboardSequenceNumber(), true, true)
+                    .unwrap()
+                    .unwrap()
+                    .dimensions,
+                item.dimensions
+            );
+        }
+        put(&[
+            (format("PNG"), &encoded),
+            (format("CanIncludeInClipboardHistory"), &[0; 4]),
+        ]);
+        assert!(capture(listener, GetClipboardSequenceNumber(), true, false)
+            .unwrap()
+            .is_none());
         publish(sender, &Body::Text("123456".into())).unwrap();
-        assert!(capture(listener, GetClipboardSequenceNumber(), true, true).is_none());
+        assert!(capture(listener, GetClipboardSequenceNumber(), true, true)
+            .unwrap()
+            .is_none());
         let _guard = open(sender).unwrap();
         Block::alloc(&[0; 4])
             .unwrap()
             .set(format("CanIncludeInClipboardHistory"))
             .unwrap();
         drop(_guard);
-        assert!(capture(listener, GetClipboardSequenceNumber(), true, false).is_none());
+        assert!(capture(listener, GetClipboardSequenceNumber(), true, false)
+            .unwrap()
+            .is_none());
         RemoveClipboardFormatListener(listener);
         DestroyWindow(sender);
         DestroyWindow(listener);

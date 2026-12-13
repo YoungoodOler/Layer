@@ -1,5 +1,12 @@
 # Project-local build tools take precedence when provisioned. A regular Rust/MSVC installation also works.
 $tools = Join-Path $PSScriptRoot '..\.tools'
+$locationFile = Join-Path $tools 'toolchain.txt'
+if (Test-Path -LiteralPath $locationFile -PathType Leaf) {
+    $external = (Get-Content -LiteralPath $locationFile -Encoding UTF8 -Raw).Trim()
+    if ($external -and (Test-Path -LiteralPath $external -PathType Container)) {
+        $tools = $external
+    }
+}
 if (Test-Path -LiteralPath "$tools\cargo\bin\cargo.exe") {
     $env:CARGO_HOME = (Resolve-Path "$tools\cargo").Path
     $env:RUSTUP_HOME = (Resolve-Path "$tools\rustup").Path

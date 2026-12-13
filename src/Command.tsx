@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
-import { ChevronRight, Pin, Settings } from "lucide-react"
+import { Pin, Settings } from "lucide-react"
 import { error, execute, openSettings, useLayer } from "./layer"
 
 export function Command({ onRun }: { onRun: (running: boolean) => void }) {
@@ -58,7 +58,7 @@ export function Command({ onRun }: { onRun: (running: boolean) => void }) {
   return (
     <footer className="command relative flex shrink-0 items-center gap-1">
       {message && <div className="alert" role="alert">{message}</div>}
-      <ChevronRight size={18} strokeWidth={2} />
+      <span className="layer-mark" aria-hidden="true" />
       <input ref={input} className="min-w-0 flex-1" type="text" autoComplete="off"
         aria-label="指令" placeholder="输入指令…" value={value} spellCheck={false}
         readOnly={running} onKeyDown={keyDown}

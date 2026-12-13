@@ -29,11 +29,8 @@ impl Shared {
     }
 }
 #[tauri::command]
-fn get_state(window: tauri::WebviewWindow, state: tauri::State<'_, Shared>) -> serde_json::Value {
+fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
     let config = state.config();
-    if window.label() != "main" {
-        return serde_json::json!({"config":config});
-    }
     let hist = state.clips.history.lock().unwrap();
     serde_json::json!({"config":config,"note":*state.notes.text.lock().unwrap(),"clips":hist.clips,
  "paused":hist.paused,"pinned":state.panel.fixed(),"visible":state.panel.shown()})
@@ -42,24 +39,40 @@ fn get_state(window: tauri::WebviewWindow, state: tauri::State<'_, Shared>) -> s
 fn quit_ready(app: AppHandle) {
     app.exit(0)
 }
+
+// The taskbar can be light even when the user has chosen a dark sidebar.
+fn tray_mark() -> tauri::Result<tauri::image::Image<'static>> {
+    let light_taskbar = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("SystemUsesLightTheme"))
+        .unwrap_or(0) != 0;
+    let png: &[u8] = if light_taskbar {
+        include_bytes!("../icons/mark-dark.png")
+    } else {
+        include_bytes!("../icons/mark-light.png")
+    };
+    tauri::image::Image::from_bytes(png)
+}
+
+fn refresh_tray(a: &AppHandle) {
+    if let (Some(tray), Ok(icon)) = (a.tray_by_id("layer"), tray_mark()) {
+        let _ = tray.set_icon(Some(icon));
+    }
+}
+
 fn tray(a: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(a, "show", "展开 / 收起", true, None::<&str>)?;
     let settings = MenuItem::with_id(a, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(a, "exit", "退出 Layer", true, None::<&str>)?;
     let menu = Menu::with_items(a, &[&toggle, &settings, &exit])?;
-    TrayIconBuilder::new()
+    TrayIconBuilder::with_id("layer")
         .tooltip("Layer")
-        .icon(a.default_window_icon().unwrap().clone())
+        .icon(tray_mark()?)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|a, e| match e.id.as_ref() {
             "show" => window::toggle(a),
-            "settings" => {
-                let a = a.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = settings::open_settings(a).await;
-                });
-            }
+            "settings" => window::show_settings(a),
             "exit" => {
                 if a.state::<Shared>().panel.ready.load(Relaxed) {
                     let _ = a.emit_to("main", "quit-request", ());
@@ -98,11 +111,11 @@ pub fn run() {
             get_state,
             quit_ready,
             settings::save_config,
-            settings::open_settings,
             notes::save_note,
             clipboard::copy_clip,
             commands::execute,
-            window::height::resize_panel,
+            window::geometry::drag_panel,
+            window::preview::preview_clip,
             window::finish_hide,
             window::set_busy,
             window::ready
