@@ -108,7 +108,7 @@ export function flushNote() {
 }
 export async function execute(input: string) {
   await flushNote()
-  await invoke("execute", { input })
+  return invoke<string | null>("execute", { input })
 }
 
 // Keep the control at its committed value while disk and native changes finish.

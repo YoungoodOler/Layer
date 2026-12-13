@@ -1,5 +1,6 @@
 mod dev;
 mod internal;
+mod math;
 mod projects;
 mod system;
 mod web;
@@ -15,7 +16,11 @@ struct Entry {
     args: Args,
     hide: bool,
     confirm: Option<&'static str>,
-    run: fn(&AppHandle, &str) -> Result<()>,
+    run: Handler,
+}
+enum Handler {
+    Action(fn(&AppHandle, &str) -> Result<()>),
+    Query(fn(&str) -> Result<String>),
 }
 #[derive(Clone, Copy)]
 enum Args {
@@ -35,7 +40,7 @@ const fn cmd(
         args,
         hide,
         confirm: None,
-        run,
+        run: Handler::Action(run),
     }
 }
 impl Entry {
@@ -109,17 +114,23 @@ fn confirm(a: &AppHandle, prompt: &str) -> bool {
     }
 }
 #[tauri::command]
-pub async fn execute(app: AppHandle, input: String) -> Result<()> {
+pub async fn execute(app: AppHandle, input: String) -> Result<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let (entry, args) = parse(&input)?;
         if entry.confirm.is_some_and(|q| !confirm(&app, q)) {
             return Err("已取消".into());
         }
-        (entry.run)(&app, args)?;
+        let output = match entry.run {
+            Handler::Action(run) => {
+                run(&app, args)?;
+                None
+            }
+            Handler::Query(run) => Some(run(args)?),
+        };
         if entry.hide && !app.state::<Shared>().panel.fixed() {
             window::hide(&app)
         }
-        Ok(())
+        Ok(output)
     })
     .await
     .map_err(|_| "指令执行失败")?
@@ -127,6 +138,18 @@ pub async fn execute(app: AppHandle, input: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn math_command() {
+        let (entry, args) = parse("  MaTh   (2 + 3) * 4  ").unwrap();
+        let Handler::Query(run) = entry.run else {
+            panic!()
+        };
+        assert!(!entry.hide);
+        assert_eq!(run(args).unwrap(), "20");
+        assert!(parse("math  ").is_err());
+        assert!(parse("maths 1").is_err());
+    }
+
     #[test]
     fn parser() {
         assert_eq!(parse(" BlOg   dEV  ").unwrap().0.names[0], "blog dev");

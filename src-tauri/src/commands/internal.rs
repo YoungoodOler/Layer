@@ -1,6 +1,13 @@
 use super::*;
 use crate::{clipboard, notes};
 pub const LIST: &[Entry] = &[
+    Entry {
+        names: &["math"],
+        args: Need,
+        hide: false,
+        confirm: None,
+        run: Handler::Query(math::calculate),
+    },
     cmd(&["note clear"], No, false, |a, _| notes::change(a, None))
         .confirm("确定清空便签？此操作无法撤销。"),
     cmd(&["note"], Need, false, |a, t| notes::change(a, Some(t))),

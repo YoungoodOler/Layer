@@ -191,6 +191,13 @@ svg { stroke-width: 1.7 }
 .metrics dt { font-size: 11px; line-height: 1.3; font-weight: 500; letter-spacing: .055em }
 .metrics dd { font-size: clamp(19px, 7vw, 26px); line-height: 1.25; font-weight: 500; margin-top: 4px }
 .metrics small { font-size: .62em; font-weight: 400; margin-left: 2px }
+.command-result {
+  border-top: 1px solid var(--line);
+  padding: 10px var(--inset);
+  font-variant-numeric: tabular-nums;
+}
+.command-result:hover { background: var(--hover) }
+.command-result output { font-weight: 600 }
 .command {
   height: 58px;
   padding: 0 calc(var(--inset) - 6px) 0 calc(var(--inset) - 4px);

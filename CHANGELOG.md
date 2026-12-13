@@ -1,5 +1,10 @@
 # 更新日志
 
+## [v0.2.1](https://github.com/YoungoodOler/Layer/releases/tag/v0.2.1) · 2026-12-13
+
+- 新增 `math` 指令，支持四则运算、乘方、取余和常用函数。例如输入 `math sqrt(3^2 + 4^2)`，按回车即可得到 `5`。
+- 点击结果或在指令框按 Ctrl+C 复制数值，按 ↑ 调回原算式。算式有误时保留输入并提示原因。
+
 ## [v0.2.0](https://github.com/YoungoodOler/Layer/releases/tag/v0.2.0) · 2026-12-13
 
 ### 侧栏位置与布局
