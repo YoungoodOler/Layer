@@ -64,6 +64,9 @@ export const openSettings = () => update({ settings: true })
 export const closeSettings = () => update({ settings: false })
 export const setBusy = (busy: boolean) => invoke("set_busy", { busy }).catch(error)
 export const copyClip = (id: number) => invoke<void>("copy_clip", { id })
+export const manageClipboard = (action: "pause" | "resume" | "clear") =>
+  invoke<void>("manage_clipboard", { action }).catch(error)
+export const togglePin = () => invoke<void>("toggle_pin").catch(error)
 export type DragKind = "top" | "bottom" | "width" | "move"
 export async function dragPanel(kind: DragKind, dx: number, dy: number, done: boolean) {
   try {
@@ -147,7 +150,6 @@ export async function connect() {
         await invoke("quit_ready")
       } catch (reason) { error(reason) }
     }),
-    listen<string>("note", ({ payload: note }) => update({ note })),
     listen<boolean>("pinned", ({ payload: pinned }) => update({ pinned })),
     listen<Clipboard>("clipboard", ({ payload }) => update(payload)),
     listen<string>("clipboard-error", ({ payload }) => error(payload)),

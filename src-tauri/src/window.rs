@@ -388,11 +388,12 @@ pub fn toggle(a: &AppHandle) {
         show(a, true)
     }
 }
-pub fn pin(a: &AppHandle) {
-    let s = a.state::<Shared>();
+#[tauri::command]
+pub fn toggle_pin(app: AppHandle) {
+    let s = app.state::<Shared>();
     let value = !s.panel.pinned.fetch_xor(true, Relaxed);
-    let _ = a.emit_to("main", "pinned", value);
-    timer(a);
+    let _ = app.emit_to("main", "pinned", value);
+    timer(&app);
 }
 #[tauri::command]
 pub fn set_busy(app: AppHandle, busy: bool) {

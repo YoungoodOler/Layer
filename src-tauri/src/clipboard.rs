@@ -128,19 +128,28 @@ pub fn privacy_changed(a: &AppHandle) {
     drop(hist);
     subscribe(a)
 }
-pub fn manage(a: &AppHandle, pause: Option<bool>) -> Result<()> {
-    let s = a.state::<Shared>();
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+#[tauri::command]
+pub fn manage_clipboard(app: AppHandle, action: ClipboardAction) {
+    let s = app.state::<Shared>();
     let mut hist = s.clips.history.lock().unwrap();
     s.clips.cancel();
-    if let Some(v) = pause {
-        hist.paused = v;
-    } else {
-        hist.clips.clear();
+    match action {
+        ClipboardAction::Pause => hist.paused = true,
+        ClipboardAction::Resume => hist.paused = false,
+        ClipboardAction::Clear => hist.clips.clear(),
     }
-    hist.emit(a);
+    hist.emit(&app);
     drop(hist);
-    subscribe(a);
-    Ok(())
+    subscribe(&app);
 }
 
 struct Open;
@@ -558,29 +567,24 @@ fn publish(h: HWND, body: &Body) -> Result<()> {
     }
     Ok(())
 }
-pub fn copy(a: &AppHandle, id: Option<u64>, index: usize) -> Result<()> {
-    let s = a.state::<Shared>();
+#[tauri::command]
+pub async fn copy_clip(app: AppHandle, id: u64) -> Result<()> {
+    let s = app.state::<Shared>();
     let clip = {
         let hist = s.clips.history.lock().unwrap();
-        if let Some(id) = id {
-            hist.clips.iter().find(|v| v.id == id)
-        } else {
-            hist.clips.get(index)
-        }
-        .cloned()
-        .ok_or("没有这条记录")?
+        hist.clips
+            .iter()
+            .find(|v| v.id == id)
+            .cloned()
+            .ok_or("没有这条记录")?
     };
     publish(s.panel.handle(), &clip.body)?;
     let mut hist = s.clips.history.lock().unwrap();
     if !hist.paused && hist.clips.iter().any(|c| c.id == clip.id) {
         hist.insert(clip);
-        hist.emit(a);
+        hist.emit(&app);
     }
     Ok(())
-}
-#[tauri::command]
-pub async fn copy_clip(app: AppHandle, id: u64) -> Result<()> {
-    copy(&app, Some(id), 0)
 }
 #[cfg(test)]
 mod tests {

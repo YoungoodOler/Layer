@@ -45,7 +45,8 @@ fn tray_mark() -> tauri::Result<tauri::image::Image<'static>> {
     let light_taskbar = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|key| key.get_u32("SystemUsesLightTheme"))
-        .unwrap_or(0) != 0;
+        .unwrap_or(0)
+        != 0;
     let png: &[u8] = if light_taskbar {
         include_bytes!("../icons/mark-dark.png")
     } else {
@@ -113,7 +114,9 @@ pub fn run() {
             settings::save_config,
             notes::save_note,
             clipboard::copy_clip,
+            clipboard::manage_clipboard,
             commands::execute,
+            window::toggle_pin,
             window::geometry::drag_panel,
             window::preview::preview_clip,
             window::finish_hide,

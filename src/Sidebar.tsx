@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { Check, FileText, Link2, Pause, Play, Trash2 } from "lucide-react"
-import { copyClip, editNote, error, execute, finishHide, flushNote, hidePreview, modules, setBusy,
+import { copyClip, editNote, error, finishHide, flushNote, hidePreview, manageClipboard, modules, setBusy,
   showPreview, useLayer, type Clip, type Module } from "./layer"
 import { Command } from "./Command"
 import { Settings } from "./Settings"
@@ -38,11 +38,11 @@ function ClipboardActions() {
   return <>
     {received && <span className="muted image-status" role="status">已收录图片</span>}
     <button className="icon" title={paused ? "恢复监听" : "暂停监听"} aria-pressed={paused}
-      onClick={() => void execute(paused ? "clip resume" : "clip pause").catch(error)}>
+      onClick={() => void manageClipboard(paused ? "resume" : "pause")}>
       {paused ? <Play size={14} /> : <Pause size={14} />}
     </button>
     <button className="icon" title="清空剪贴板历史" disabled={!clips.length}
-      onClick={() => void execute("clip clear").catch(error)}><Trash2 size={14} /></button>
+      onClick={() => void manageClipboard("clear")}><Trash2 size={14} /></button>
   </>
 }
 

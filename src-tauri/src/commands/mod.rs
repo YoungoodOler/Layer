@@ -1,5 +1,4 @@
 mod dev;
-mod internal;
 mod math;
 mod projects;
 mod system;
@@ -61,7 +60,7 @@ fn matches<'a>(input: &'a str, name: &str) -> Option<&'a str> {
     Some(rest)
 }
 fn parse(input: &str) -> Result<(&'static Entry, &str)> {
-    let (entry, tail, _) = [web::LIST, system::LIST, dev::LIST, internal::LIST]
+    let (entry, tail, _) = [web::LIST, system::LIST, dev::LIST, math::LIST]
         .into_iter()
         .flatten()
         .flat_map(|e| {
@@ -153,14 +152,48 @@ mod tests {
     #[test]
     fn parser() {
         assert_eq!(parse(" BlOg   dEV  ").unwrap().0.names[0], "blog dev");
-        assert_eq!(parse("NoTe   AbC  Case ! ").unwrap().1, "AbC  Case ! ");
+        assert_eq!(parse("Gg   AbC  Case ! ").unwrap().1, "AbC  Case ! ");
         assert!(parse("lgXYZ").is_err());
         assert!(parse("blog dev -evil").is_err());
         assert!(parse("cmd /c echo").is_err());
         assert!(parse("gg").is_err());
-        for key in ["note clear", "shutdown", "reboot"] {
+        for key in ["shutdown", "reboot"] {
             assert!(parse(key).unwrap().0.confirm.is_some());
         }
         assert_eq!(parse("VOL 67").unwrap().0.names[0], "volume");
+    }
+
+    #[test]
+    fn removed_commands_are_unknown() {
+        for input in [
+            "note hello",
+            "note clear",
+            "clip 1",
+            "clip pause",
+            "clip resume",
+            "clip clear",
+            "pin",
+            "hide",
+            "exit",
+        ] {
+            assert_eq!(parse(input).err().as_deref(), Some("未知指令"), "{input}");
+        }
+    }
+
+    #[test]
+    fn system_shortcuts() {
+        for (name, alias) in [
+            ("explorer", "exp"),
+            ("downloads", "dl"),
+            ("desktop", "desk"),
+            ("taskmgr", "tm"),
+            ("terminal", "wt"),
+            ("settings", "set"),
+        ] {
+            let entry = parse(name).unwrap().0;
+            assert_eq!(entry.names[0], name);
+            assert_eq!(parse(alias).unwrap().0.names, entry.names);
+            assert!(parse(&format!("{alias} extra")).is_err());
+        }
     }
 }

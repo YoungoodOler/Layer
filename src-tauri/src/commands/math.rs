@@ -1,6 +1,14 @@
-use crate::Result;
+use super::{Entry, Handler, Need, Result};
 
-pub(super) fn calculate(input: &str) -> Result<String> {
+pub const LIST: &[Entry] = &[Entry {
+    names: &["math"],
+    args: Need,
+    hide: false,
+    confirm: None,
+    run: Handler::Query(calculate),
+}];
+
+fn calculate(input: &str) -> Result<String> {
     if input.len() > 4096 {
         return Err("算式太长".into());
     }

@@ -26,18 +26,18 @@ pub const LIST: &[Entry] = &[
             ) != 0
         })
     }),
-    cmd(&["taskmgr"], No, true, |_, _| {
+    cmd(&["taskmgr", "tm"], No, true, |_, _| {
         open_path(&system32().join("Taskmgr.exe"))
     }),
-    cmd(&["terminal"], No, true, |_, _| terminal()),
-    cmd(&["settings"], No, true, |_, _| open("ms-settings:")),
-    cmd(&["explorer"], No, true, |_, _| {
+    cmd(&["terminal", "wt"], No, true, |_, _| terminal()),
+    cmd(&["settings", "set"], No, true, |_, _| open("ms-settings:")),
+    cmd(&["explorer", "exp"], No, true, |_, _| {
         open_path(&root().join("explorer.exe"))
     }),
-    cmd(&["downloads"], No, true, |a, _| {
+    cmd(&["downloads", "dl"], No, true, |a, _| {
         open_path(&a.path().download_dir().map_err(|_| "未找到下载目录")?)
     }),
-    cmd(&["desktop"], No, true, |a, _| {
+    cmd(&["desktop", "desk"], No, true, |a, _| {
         open_path(&a.path().desktop_dir().map_err(|_| "未找到桌面目录")?)
     }),
 ];

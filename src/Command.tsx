@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Check, Copy, Pin, Settings } from "lucide-react"
-import { error, execute, openSettings, useLayer } from "./layer"
+import { error, execute, openSettings, togglePin, useLayer } from "./layer"
 
 export function Command({ onRun }: { onRun: (running: boolean) => void }) {
   const pinned = useLayer("pinned")
@@ -93,7 +93,7 @@ export function Command({ onRun }: { onRun: (running: boolean) => void }) {
         }}
         onChange={e => { index.current = -1; setResult(null); setValue(e.target.value) }} />
       <button title={pinned ? "取消固定" : "固定侧边栏"} aria-pressed={pinned}
-        className="icon" onClick={() => void execute("pin").catch(error)}>
+        className="icon" onClick={togglePin}>
         <Pin size={15} fill={pinned ? "currentColor" : "none"} />
       </button>
       <button className="icon" title="设置" onClick={openSettings}><Settings size={16} /></button>
